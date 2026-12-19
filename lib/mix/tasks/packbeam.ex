@@ -10,6 +10,10 @@ defmodule Mix.Tasks.Atomvm.Packbeam do
   out: they run on the build host, never on the device. A call into one of them from the code
   that is packed is reported by `atomvm.check` as not available on AtomVM.
 
+  The `priv` files of the project and of its runtime dependencies are packed as `app/priv/...`,
+  the names `atomvm:read_priv/2` looks up. Dependencies declared with `runtime: false` are left
+  out, together with their `priv` files.
+
   > #### Info {: .info}
   >
   > Normally using this task manually is not required, it is called automatically by `atomvm.esp32.flash`, `atomvm.stm32.flash` and `atomvm.pico.flash`.
@@ -89,16 +93,24 @@ defmodule Mix.Tasks.Atomvm.Packbeam do
   end
 
   defp pack_avm_deps(pack_opts) do
-    dep_beams = list_dep_beams()
+    dep_files = list_dep_beams() ++ list_dep_priv()
 
     case avm_deps_path() do
       {:ok, avm_path} ->
         dep_avms = list_dep_avms(avm_path)
-        PackBEAM.make_avm(dep_beams ++ dep_avms, "deps.avm", pack_opts)
+        PackBEAM.make_avm(dep_files ++ dep_avms, "deps.avm", pack_opts)
 
       {:error, :no_avm_deps_path} ->
-        PackBEAM.make_avm(dep_beams, "deps.avm", pack_opts)
+        PackBEAM.make_avm(dep_files, "deps.avm", pack_opts)
     end
+  end
+
+  # Each runtime dependency's priv files keep the `app/priv/...` names that
+  # `atomvm:read_priv/2` looks up, as atomvm_rebar3_plugin packs them.
+  defp list_dep_priv() do
+    Mix.Dep.cached()
+    |> runtime_deps()
+    |> Enum.flat_map(fn build -> priv_inputs(Path.basename(build), Path.join(build, "priv")) end)
   end
 
   defp list_dep_avms(avm_path) do
@@ -121,29 +133,24 @@ defmodule Mix.Tasks.Atomvm.Packbeam do
   defp mix_task?(file), do: String.starts_with?(file, "Elixir.Mix.Tasks.")
 
   defp pack_priv(pack_opts) do
-    priv_dir_path =
-      Project.config()[:app]
-      |> Application.app_dir("priv")
+    app = Project.config()[:app]
 
-    packbeam_inputs =
-      case File.exists?(priv_dir_path) do
-        true ->
-          prefix =
-            Project.config()[:app]
-            |> Atom.to_string()
-            |> Path.join("priv")
+    app
+    |> Atom.to_string()
+    |> priv_inputs(Application.app_dir(app, "priv"))
+    |> PackBEAM.make_avm("priv.avm", pack_opts)
+  end
 
-          priv_dir_path
-          |> get_all_files()
-          |> Enum.map(fn file ->
-            {file, [file: Path.join(prefix, Path.relative_to(file, priv_dir_path))]}
-          end)
-
-        false ->
-          []
-      end
-
-    PackBEAM.make_avm(packbeam_inputs, "priv.avm", pack_opts)
+  defp priv_inputs(app, priv_dir_path) do
+    if File.exists?(priv_dir_path) do
+      priv_dir_path
+      |> get_all_files()
+      |> Enum.map(fn file ->
+        {file, [file: Path.join([app, "priv", Path.relative_to(file, priv_dir_path)])]}
+      end)
+    else
+      []
+    end
   end
 
   defp get_all_files(dir) do
@@ -210,7 +217,7 @@ defmodule Mix.Tasks.Atomvm.Packbeam do
     Enum.reduce(deps, [], fn dep, acc ->
       if Keyword.get(dep.opts, :runtime, true) and
            (is_runtime_dep == true or dep.top_level == true) do
-        ["#{dep.opts[:build]}/ebin" | runtime_deps(dep.deps, true) ++ acc]
+        [dep.opts[:build] | runtime_deps(dep.deps, true) ++ acc]
       else
         acc
       end
@@ -220,7 +227,7 @@ defmodule Mix.Tasks.Atomvm.Packbeam do
   def runtime_deps_beams() do
     Mix.Dep.cached()
     |> runtime_deps()
-    |> Enum.reduce([], fn path, acc -> beam_files(path) ++ acc end)
+    |> Enum.reduce([], fn build, acc -> beam_files(Path.join(build, "ebin")) ++ acc end)
   end
 
   defp parse_args(args) do
