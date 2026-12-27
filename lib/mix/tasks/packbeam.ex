@@ -49,8 +49,7 @@ defmodule Mix.Tasks.Atomvm.Packbeam do
          {:args, {:ok, options}} <- {:args, parse_args(args)},
          config = Project.config(),
          {:atomvm, {:ok, avm_config}} <- {:atomvm, Keyword.fetch(config, :atomvm)},
-         {:start, {:ok, start_module}} <-
-           {:start, Map.get(options, :start, Keyword.fetch(avm_config, :start))},
+         {:start, {:ok, start_module}} <- {:start, start_module(options, avm_config)},
          pack_opts = pack_opts(options, avm_config),
          :ok <- pack_avm_deps(pack_opts),
          :ok <- pack_priv(pack_opts),
@@ -223,7 +222,14 @@ defmodule Mix.Tasks.Atomvm.Packbeam do
     |> Enum.reduce([], fn path, acc -> beam_files(path) ++ acc end)
   end
 
-  defp parse_args(args) do
+  # The module named by --start wins over the one in the atomvm section of mix.exs.
+  @doc false
+  def start_module(options, avm_config) do
+    with :error <- Map.fetch(options, :start), do: Keyword.fetch(avm_config, :start)
+  end
+
+  @doc false
+  def parse_args(args) do
     parse_args(args, %{})
   end
 
@@ -232,7 +238,8 @@ defmodule Mix.Tasks.Atomvm.Packbeam do
   end
 
   defp parse_args([<<"--start">>, start | t], accum) do
-    parse_args(t, Map.put(accum, :start, start))
+    # --start takes an Elixir module name, with or without the "Elixir." prefix.
+    parse_args(t, Map.put(accum, :start, Module.concat(Elixir, start)))
   end
 
   defp parse_args([<<"--include_lines">> | t], accum) do
